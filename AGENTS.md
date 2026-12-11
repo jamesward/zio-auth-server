@@ -62,7 +62,7 @@ toolbook's `login` module. See `README.md` for the feature overview. Releases go
 
 ## Maintenance
 
-- Maintenance routine: `.factory/MAINTENANCE.md` (weekly), following the `zen-of-projects` Skill.
+- Maintenance routine: `.factory/MAINTENANCE.md` (weekly), following the `zen-of-maintenance` Skill.
 
 ## Releasing
 
