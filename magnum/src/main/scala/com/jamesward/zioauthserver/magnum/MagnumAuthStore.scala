@@ -238,6 +238,9 @@ final class MagnumAuthStore(dataSource: DataSource, schema: String, signUp: Sign
           case Some(row) =>
             val grant = row.toDomain
             AuthorizationGrant.consume(grant, r.presentedClientId, r.presentedRedirectUri, r.presentedChallenge, now) match
+              // A replayed code: committed with the failure, so what its first exchange issued stays revoked.
+              case Left(AuthorizationGrant.ConsumeError.AlreadyConsumed) =>
+                revokeIssuedFrom(grant, now).as(Left(ExchangeError.AlreadyConsumed))
               case Left(e)  => ZIO.left(exchangeError(e))
               case Right(_) =>
                 activeUser(grant.userId.value).flatMap {
@@ -280,6 +283,18 @@ final class MagnumAuthStore(dataSource: DataSource, schema: String, signUp: Sign
 
   def findRefreshToken(hash: RefreshTokenHash): IO[StoreError, Option[IssuedRefreshToken]] =
     run(one(sql"select $refreshCols from $refreshTokens where hash = ${hash.bytes}".zQuery[RefreshRow]).map(_.map(_.toDomain)))
+
+  // Every token of the grant's client and user issued since the grant's exchange: the code's own tokens and their refreshes.
+  private def revokeIssuedFrom(grant: AuthorizationGrant, now: Instant): Task[Unit] =
+    grant.consumedAt match
+      case None => ZIO.unit
+      case Some(at) =>
+        val cid = grant.clientId.value
+        val uid = grant.userId.value
+        sql"""update $accessTokens set revoked_at = $now
+              where client_id = $cid and user_id = $uid and issued_at >= $at and revoked_at is null""".zUpdate *>
+          sql"""update $refreshTokens set revoked_at = $now
+                where client_id = $cid and user_id = $uid and issued_at >= $at and revoked_at is null""".zUpdate.unit
 
   private def revokeChain(root: Array[Byte], now: Instant): Task[Unit] =
     sql"update $refreshTokens set revoked_at = $now where root_hash = $root and revoked_at is null".zUpdate.unit

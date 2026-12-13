@@ -112,6 +112,8 @@ final class InMemoryAuthStore[U] private (
                           request.presentedChallenge,
                           now,
                         ) match
+                          case Left(AuthorizationGrant.ConsumeError.AlreadyConsumed) =>
+                            (Left(ExchangeError.AlreadyConsumed), s.revokeIssuedFrom(grant, now))
                           case Left(e)      => (Left(exchangeError(e)), s)
                           case Right(grant) =>
                             s.usersById.get(grant.userId) match
@@ -362,6 +364,23 @@ object InMemoryAuthStore:
     ): State[U] =
       val session = Session(idHash, userId, csrfHash, expiresAt, lastSeenAt = now, createdAt = now)
       copy(sessions = sessions.updated(key(idHash.bytes), session))
+
+    // A replayed code: revoke what its first exchange issued, i.e. every token of the grant's client and user issued
+    // since that exchange (refreshes of it included).
+    def revokeIssuedFrom(grant: AuthorizationGrant, now: Instant): State[U] =
+      grant.consumedAt match
+        case None => this
+        case Some(at) =>
+          def fromIt(clientId: ClientId, userId: Option[UserId], issuedAt: Instant) =
+            clientId == grant.clientId && userId.contains(grant.userId) && !issuedAt.isBefore(at)
+          copy(
+            accessTokens = accessTokens.map { (k, t) =>
+              if fromIt(t.clientId, t.userId, t.issuedAt) && t.revokedAt.isEmpty then k -> t.copy(revokedAt = Some(now)) else k -> t
+            },
+            refreshTokens = refreshTokens.map { (k, t) =>
+              if fromIt(t.clientId, t.userId, t.issuedAt) && t.revokedAt.isEmpty then k -> t.copy(revokedAt = Some(now)) else k -> t
+            },
+          )
 
     def revokeChain(root: RefreshTokenHash, now: Instant): State[U] =
       val rootKey = key(root.bytes)

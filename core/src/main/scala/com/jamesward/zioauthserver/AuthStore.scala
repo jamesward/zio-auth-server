@@ -44,6 +44,11 @@ trait AuthStore[U]:
   def createGrant(grant: AuthorizationGrant): IO[StoreError, Unit]
 
   /** Consumes the grant for `request.presentedCodeHash` exactly once (see [[AuthorizationGrant.consume]]). */
+  /**
+   * Consume an authorization code once. A code presented again ([[ExchangeError.AlreadyConsumed]]) was stolen or
+   * replayed (RFC 6749 §4.1.2), so the store also revokes what the first exchange issued: every access and refresh token
+   * of the grant's client and user issued since the grant was consumed. That revocation commits with the failure.
+   */
   def consumeGrant(request: ExchangeCodeRequest): IO[ExchangeError, ConsumedGrant]
 
   def createAccessToken(token: IssuedAccessToken): IO[StoreError, Unit]

@@ -216,6 +216,36 @@ object AuthStoreContract:
             yield assertTrue(results.count(_.isRight) == 1)
           )
         },
+        test("replaying a consumed code revokes the tokens its exchange issued, and not older ones") {
+          open(
+            for
+              user    <- freshEmail.flatMap(signIn)
+              client  <- freshClient
+              before  <- Clock.instant
+              older    = IssuedAccessToken(AccessTokenHash.fromBytes(randomBytes()), client.id, SubjectKind.User, Some(view.id(user)),
+                           Set(OAuthScope.of("mcp")), None, before.minusSeconds(60), before.plusSeconds(3600), None)
+              _       <- store(_.createAccessToken(older))
+              grant   <- createGrant(client, view.id(user))
+              _       <- consume(grant)
+              now     <- Clock.instant
+              access   = IssuedAccessToken(AccessTokenHash.fromBytes(randomBytes()), client.id, SubjectKind.User, Some(view.id(user)),
+                           Set(OAuthScope.of("mcp")), None, now, now.plusSeconds(3600), None)
+              refresh  = refreshToken(client, view.id(user), now, None)
+              _       <- store(_.createAccessToken(access))
+              _       <- store(_.createRefreshToken(refresh))
+              replay  <- consume(grant).either
+              check   <- Clock.instant
+              a       <- store(_.findAccessToken(access.hash))
+              r       <- store(_.findRefreshToken(refresh.hash))
+              o       <- store(_.findAccessToken(older.hash))
+            yield assertTrue(
+              replay == Left(ExchangeError.AlreadyConsumed),
+              a.exists(!_.isActive(check)),
+              r.exists(!_.isUsable(check)),
+              o.exists(_.isActive(check)),
+            )
+          )
+        },
       ),
       suite("tokens")(
         test("only the owning client revokes an access token") {
