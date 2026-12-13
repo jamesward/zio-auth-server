@@ -79,6 +79,13 @@ final case class AuthServerConfig(
     otpCodesPerWindow:    Int      = 5,
     otpWindow:            Duration = 1.hour,
     /**
+     * At most `magicLinksPerWindow` sign-in links are emailed to one address per `magicLinkWindow`, so the start form
+     * can't be used to flood an inbox (or burn the mail provider's quota). Over the limit nothing is sent and the page is
+     * the same. Counted per server process.
+     */
+    magicLinksPerWindow:  Int      = 5,
+    magicLinkWindow:      Duration = 1.hour,
+    /**
      * Clients that may introspect any token (a resource server you registered). Every other client gets `active` only
      * for its own tokens: anyone can register a client, so introspection must not tell them about others' tokens.
      */
@@ -92,5 +99,11 @@ final case class AuthServerConfig(
 ):
   /** The issuer: the base URL without a trailing slash. */
   val issuer: String = baseUrl.encode.stripSuffix("/")
+
+  /** The scheme://host[:port] browsers send in `Origin` for this server's own pages. */
+  val origin: String =
+    val u = java.net.URI.create(issuer)
+    val port = if u.getPort == -1 then "" else s":${u.getPort}"
+    s"${u.getScheme}://${u.getHost}$port"
 
   def safeReturnTo(s: String): Option[String] = returnTo(s)

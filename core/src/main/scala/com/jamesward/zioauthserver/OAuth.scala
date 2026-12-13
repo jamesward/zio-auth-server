@@ -125,6 +125,31 @@ object RedirectUri:
       catch case _: IllegalArgumentException => Left(InvalidRedirectUri.Malformed)
 
   private val loopbackHosts = Set("localhost", "127.0.0.1", "::1", "[::1]")
+
+  // Schemes a browser would execute or read locally instead of navigating to a client.
+  private val forbiddenSchemes = Set("javascript", "data", "vbscript", "file", "blob", "about", "filesystem")
+
+  /**
+   * Whether a client may register `r` (dynamic registration or a CIMD document): `https`, `http` only on a loopback
+   * host (RFC 8252 §7.3), or a private-use scheme for a native app (§7.1). No fragment (RFC 6749 §3.1.2), and never a
+   * scheme the browser would run as script or read locally: the authorization server redirects the user's browser
+   * there with the code.
+   */
+  def registrable(r: RedirectUri): Either[String, RedirectUri] =
+    asUri(r) match
+      case None => Left("malformed")
+      case Some(u) =>
+        val scheme = Option(u.getScheme).map(_.toLowerCase).getOrElse("")
+        val host   = Option(u.getHost).map(_.toLowerCase).getOrElse("")
+        if forbiddenSchemes.contains(scheme) then Left(s"scheme '$scheme' is not allowed")
+        else if u.getRawFragment != null then Left("must not contain a fragment")
+        else if scheme == "https" then if host.isEmpty then Left("https URI needs a host") else Right(r)
+        else if scheme == "http" then
+          if loopbackHosts.contains(host) then Right(r) else Left("http is only allowed for loopback hosts")
+        // A native app's private-use scheme: `app://...`, `app:/...` or a reverse-DNS `com.example.app:...`.
+        // An opaque URI under another scheme (`mailto:`, `tel:`) is not a redirect target.
+        else if !u.isOpaque || scheme.contains('.') then Right(r)
+        else Left(s"scheme '$scheme' is not allowed")
   private def asUri(r: RedirectUri): Option[URI] =
     try Some(URI.create(r)) catch case _: IllegalArgumentException => None
 

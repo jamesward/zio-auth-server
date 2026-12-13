@@ -153,6 +153,24 @@ final class OAuthRoutes[R, U: Tag](cfg: AuthServerConfig, gate: AuthorizeGate[R,
   private def cimdEligible(url: String): Boolean =
     url.startsWith("https://") || url.startsWith("http://")
 
+  // A metadata document is a few hundred bytes; anything much bigger, or slow, is refused rather than buffered.
+  private val cimdMaxBytes = 64 * 1024
+  private val cimdTimeout  = 5.seconds
+
+  private def fetchCimdBody(url: URL): RIO[Client, String] =
+    ZIO.serviceWithZIO[Client] { client =>
+      client
+        .stream(Request.get(url)) { resp =>
+          if resp.status.isSuccess then resp.body.asStream
+          else zio.stream.ZStream.fail(new RuntimeException(s"CIMD fetch returned ${resp.status.code}"))
+        }
+        .take(cimdMaxBytes.toLong + 1)
+        .runCollect
+    }.flatMap { bytes =>
+      if bytes.size > cimdMaxBytes then ZIO.fail(new RuntimeException(s"CIMD document over $cimdMaxBytes bytes"))
+      else ZIO.succeed(String(bytes.toArray, java.nio.charset.StandardCharsets.UTF_8))
+    }.timeoutFail(new RuntimeException(s"CIMD fetch took over $cimdTimeout"))(cimdTimeout)
+
   private def resolveCimdClient(cid: ClientId): URIO[Client & AuthStore[U], Option[OAuthClient]] =
     val url   = cid.value
     val fetch =
@@ -162,14 +180,12 @@ final class OAuthRoutes[R, U: Tag](cfg: AuthServerConfig, gate: AuthorizeGate[R,
                            .check(url, cfg.cimdAllowLoopback)
                            .mapError(r => new RuntimeException(s"CIMD url refused: ${r.message}"))
         reqUrl        <- ZIO.fromEither(URL.decode(url)).mapError(e => new RuntimeException(s"invalid CIMD url: $e"))
-        resp          <- ZIO.serviceWithZIO[Client](_.batched(Request.get(reqUrl)))
-        _             <- ZIO.fail(new RuntimeException(s"CIMD fetch returned ${resp.status.code}")).when(!resp.status.isSuccess)
-        body          <- resp.body.asString
+        body          <- fetchCimdBody(reqUrl)
         doc           <- ZIO.fromEither(body.fromJson[CimdDoc]).mapError(e => new RuntimeException(s"bad CIMD JSON: $e"))
         _             <- ZIO
                            .fail(new RuntimeException(s"CIMD client_id '${doc.client_id}' does not match its URL '$url'"))
                            .when(doc.client_id != url)
-        uris           = doc.redirect_uris.flatMap(RedirectUri.parse(_).toOption).toSet
+        uris           = doc.redirect_uris.flatMap(RedirectUri.parse(_).toOption).flatMap(RedirectUri.registrable(_).toOption).toSet
         _             <- ZIO.fail(new RuntimeException("CIMD document has no valid redirect_uris")).when(uris.isEmpty)
         declaredGrants = doc.grant_types
                            .map(_.flatMap(GrantType.parse(_).toOption).toSet)
@@ -865,6 +881,7 @@ final class OAuthRoutes[R, U: Tag](cfg: AuthServerConfig, gate: AuthorizeGate[R,
                            for
                              set <- acc
                              ru  <- RedirectUri.parse(raw).left.map(e => fail("invalid_redirect_uri", s"$raw: $e"))
+                                      .flatMap(RedirectUri.registrable(_).left.map(why => fail("invalid_redirect_uri", s"$raw: $why")))
                            yield set + ru
                          }
       grantsList       = req.grant_types.getOrElse(List("authorization_code"))

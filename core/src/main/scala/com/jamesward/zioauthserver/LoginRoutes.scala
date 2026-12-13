@@ -15,14 +15,39 @@ final class LoginRoutes[U: Tag](cfg: AuthServerConfig, pages: Pages[U], messages
     Routes(
       Method.GET / ""                           -> handler(homeOrLogin),
       Method.GET / "login"                      -> handler(loginPage),
-      Method.POST / "auth" / "email" / "start"  -> handler(startEmailAuth),
+      Method.POST / "auth" / "email" / "start"  -> handler(sameOrigin(startEmailAuth)),
       Method.GET / "auth" / "email" / "verify"  -> handler(verifyEmailAuth),
       Method.GET / "login" / "otp"              -> handler(otpPage),
-      Method.POST / "auth" / "otp" / "start"    -> handler(startOtpAuth),
-      Method.POST / "auth" / "otp" / "verify"   -> handler(verifyOtpAuth),
+      Method.POST / "auth" / "otp" / "start"    -> handler(sameOrigin(startOtpAuth)),
+      Method.POST / "auth" / "otp" / "verify"   -> handler(sameOrigin(verifyOtpAuth)),
       Method.GET / "logout"                     -> handler(logoutPage),
-      Method.POST / "auth" / "logout"           -> handler(logoutSubmit),
+      Method.POST / "auth" / "logout"           -> handler(sameOrigin(logoutSubmit)),
     )
+
+  /**
+   * These forms are only ever posted by this server's own pages. A browser posting one from another site (to send
+   * sign-in mail to someone, or to sign the visitor in or out) says so in `Origin`; a request without `Origin` (not a
+   * browser, or an old one) is let through.
+   */
+  private def sameOrigin(h: Request => URIO[Env, Response])(req: Request): URIO[Env, Response] =
+    req.headers.get("Origin") match
+      case Some(o) if o != cfg.origin =>
+        ZIO.logWarning(s"refused cross-origin ${req.method} ${req.path.encode} from Origin $o").as(Response.status(Status.Forbidden))
+      case _ => h(req)
+
+  private val magicLinkSends: Ref[Map[Email, List[java.time.Instant]]] =
+    Unsafe.unsafe(implicit u => Runtime.default.unsafe.run(Ref.make(Map.empty[Email, List[java.time.Instant]])).getOrThrow())
+
+  // Records a send for `email` if it is under `magicLinksPerWindow`. Entries outside the window are dropped on every call,
+  // so the map holds only addresses mailed within the last window.
+  private def mayMailLink(email: Email, now: java.time.Instant): UIO[Boolean] =
+    val since = now.minus(java.time.Duration.ofMillis(cfg.magicLinkWindow.toMillis))
+    magicLinkSends.modify { m =>
+      val fresh  = m.view.mapValues(_.filter(_.isAfter(since))).filter(_._2.nonEmpty).toMap
+      val recent = fresh.getOrElse(email, Nil)
+      if recent.size >= cfg.magicLinksPerWindow then (false, fresh)
+      else (true, fresh.updated(email, now :: recent))
+    }
 
   private def htmlResponse(dom: zio.http.template2.Dom): Response =
     Response.html(dom)
@@ -102,6 +127,12 @@ final class LoginRoutes[U: Tag](cfg: AuthServerConfig, pages: Pages[U], messages
     }
 
   private def sendLink(email: Email, returnTo: Option[String]): RIO[Env, Unit] =
+    Clock.instant.flatMap(now => mayMailLink(email, now)).flatMap {
+      case true  => mintAndMailLink(email, returnTo)
+      case false => ZIO.logWarning("sign-in link not sent: too many links for this address in the window")
+    }
+
+  private def mintAndMailLink(email: Email, returnTo: Option[String]): RIO[Env, Unit] =
     for
       now    <- Clock.instant
       minted <- MagicTokenOps.mint(cfg)

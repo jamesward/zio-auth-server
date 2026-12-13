@@ -383,6 +383,33 @@ object AuthServerSpec extends ZIOSpecDefault:
         starts.map(r => (r.status, location(r).map(_.encode))).distinct.size == 1,
       )
     },
+    test("an address gets at most magicLinksPerWindow sign-in links, and the page doesn't change") {
+      for
+        email  <- freshEmail
+        starts <- ZIO.foreach(1 to cfg.magicLinksPerWindow + 2)(_ => run(Request.post(url("/auth/email/start"), form("email" -> email.value))))
+        sent   <- ZIO.serviceWithZIO[RecordingMailer](_.sent).map(_.count(_.to == email))
+      yield assertTrue(
+        sent == cfg.magicLinksPerWindow,
+        starts.map(r => (r.status, location(r).map(_.encode))).distinct.size == 1,
+      )
+    },
+    test("a sign-in form posted from another site is refused and sends nothing") {
+      for
+        email    <- freshEmail
+        foreign  <- run(Request.post(url("/auth/email/start"), form("email" -> email.value)).addHeader("Origin", "https://evil.example"))
+        foreignO <- run(Request.post(url("/auth/otp/start"), form("email" -> email.value)).addHeader("Origin", "https://evil.example"))
+        own      <- run(Request.post(url("/auth/email/start"), form("email" -> email.value)).addHeader("Origin", "http://localhost:9000"))
+        sent     <- ZIO.serviceWithZIO[RecordingMailer](_.sent).map(_.count(_.to == email))
+      yield assertTrue(foreign.status == Status.Forbidden, foreignO.status == Status.Forbidden, own.status == Status.SeeOther, sent == 1)
+    },
+    test("dynamic registration refuses redirect URIs a browser would run or that aren't safe to send a code to") {
+      def register(uri: String) =
+        run(Request.post(url("/oauth/register"), Body.fromString(s"""{"redirect_uris":["$uri"]}""")).addHeader(Header.ContentType(MediaType.application.json)))
+      for
+        bad  <- ZIO.foreach(List("javascript:alert(1)//", "data:text/html,x", "http://attacker.example/cb", "https://ok.example/cb#frag", "mailto:a@b.c"))(register)
+        good <- ZIO.foreach(List("https://client.example/cb", "http://127.0.0.1:3000/cb", "cursor://anysphere.cursor-retrieval/oauth/cb", "com.example.app:/cb"))(register)
+      yield assertTrue(bad.forall(_.status == Status.BadRequest), good.forall(_.status == Status.Created))
+    },
     test("a CIMD client_id at a private address, or on loopback in production, isn't fetched") {
       val production = AuthServer[TestUser](cfg.copy(cimdAllowLoopback = false), Pages.default[TestUser], Messages.default("Test")).routes
       for
