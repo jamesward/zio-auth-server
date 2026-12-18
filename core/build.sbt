@@ -1,6 +1,6 @@
 name := "zio-auth-server"
 
-val zioVersion       = "2.1.27"
+val zioVersion       = "2.1.28"
 val zioSchemaVersion = "1.9.2"
 
 libraryDependencies ++= Seq(
