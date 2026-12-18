@@ -1,10 +1,10 @@
 name := "zio-auth-server-magnum"
 
-val zioVersion    = "2.1.27"
-val flywayVersion = "13.14.0"
+val zioVersion    = "2.1.28"
+val flywayVersion = "13.15.0"
 
 libraryDependencies ++= Seq(
-  "dev.cheleb"       %% "zio-magnum"                 % "4.2.1",
+  "dev.cheleb"       %% "zio-magnum"                 % "4.3.0",
   "org.flywaydb"     % "flyway-core"                % flywayVersion,
   "org.flywaydb"     % "flyway-database-postgresql" % flywayVersion,
 
