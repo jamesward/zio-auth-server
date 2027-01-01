@@ -1,6 +1,6 @@
 name := "zio-auth-server-magnum"
 
-val zioVersion    = "2.1.28"
+val zioVersion = "2.2.0"
 val flywayVersion = "13.15.0"
 
 libraryDependencies ++= Seq(
